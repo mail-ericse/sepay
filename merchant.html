@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sepay 商戶版</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang HK","Noto Sans TC",sans-serif;background:linear-gradient(160deg,#0b1020,#131a2e 60%,#0b1020);color:#eef2ff;min-height:100vh}
+.wrap{max-width:560px;margin:0 auto;padding:24px 16px 40px}
+h1{font-size:1.6rem;margin:8px 0 4px;letter-spacing:.02em}
+.sub{color:#93a4c7;font-size:.9rem;margin-bottom:20px}
+.card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:18px;margin:14px 0;backdrop-filter:blur(8px)}
+h2{font-size:1.05rem;margin:0 0 14px}
+label{display:block;font-size:.85rem;color:#93a4c7;margin:10px 0 6px}
+input,textarea{width:100%;padding:12px 14px;border-radius:14px;border:1px solid rgba(255,255,255,.16);background:rgba(0,0,0,.35);color:#fff;font-size:1rem}
+textarea{min-height:84px;resize:vertical;font-family:ui-monospace,monospace;font-size:.85rem}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+button{flex:1;min-width:130px;padding:14px;border:0;border-radius:14px;font-size:1rem;font-weight:600;cursor:pointer;background:rgba(255,255,255,.12);color:#fff}
+button.primary{background:linear-gradient(135deg,#3b82f6,#8b5cf6)}
+button.warn{background:linear-gradient(135deg,#f59e0b,#ef4444);color:#fff}
+button:disabled{opacity:.4}
+.muted{color:#93a4c7}.ok{color:#4ade80}.err{color:#f87171}
+.status{margin-top:10px;font-size:.92rem}
+</style>
+</head>
+<body><div id="loginGate" style="position:fixed;inset:0;background:#0b1020;z-index:99;display:flex;align-items:center;justify-content:center"><div style="background:rgba(255,255,255,.08);border-radius:20px;padding:28px;width:min(90vw,380px);color:#fff;font-family:system-ui"><h2>sepay 登入</h2><label>用戶</label><input id="loginUser" style="width:100%;box-sizing:border-box;padding:14px;margin:8px 0 14px;border-radius:12px;border:0"><label>密碼</label><input id="loginPass" type="password" style="width:100%;box-sizing:border-box;padding:14px;margin:8px 0 14px;border-radius:12px;border:0"><button onclick="doLogin()" style="width:100%;padding:16px;border:0;border-radius:14px;background:#ff7a45;color:#fff;font-size:18px">登入</button><p id="loginMsg"></p></div></div>
+<script>
+async function doLogin(){const u=document.getElementById('loginUser').value,p=document.getElementById('loginPass').value;
+const r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({user:u,password:p})});
+const j=await r.json();if(j.ok){document.getElementById('loginGate').remove();}else{document.getElementById('loginMsg').textContent='用戶或密碼唔啱';}}
+</script>
+
+<div class="wrap">
+<h1>sepay 商戶版</h1>
+<div class="sub">拍卡讀取 · 扣款 · 充值</div>
+<div class="card"><h2>讀取標籤</h2>
+<div class="row"><button id="btnRead" class="primary">讀取標籤</button></div>
+<div id="readStatus" class="status muted">尚未讀取</div>
+<label>標籤內容</label><textarea id="tagJson" readonly></textarea>
+<div id="ledgerHint" class="status muted"></div></div>
+<div class="card"><h2>發卡</h2>
+<label>初始餘額</label><input id="initBalance" type="number" min="0" step="1" value="100">
+<label>帳戶標識（留空自動生成）</label><input id="initAccount" placeholder="自動生成">
+<div class="row"><button id="btnInit" class="warn">初始化 / 重置</button></div></div>
+<div class="card"><h2>扣款</h2>
+<label>扣款金額</label><input id="spendAmount" type="number" min="1" step="1" value="10">
+<label>備註（可選）</label><input id="spendNote" placeholder="例如：拿鐵一杯">
+<div class="row"><button id="btnSpend" class="primary">讀取並扣款</button><button id="btnForceSpend" disabled>強制扣款</button></div>
+<div id="spendStatus" class="status muted"></div></div>
+<div class="card"><h2>充值</h2>
+<label>充值金額</label><input id="rechargeAmount" type="number" min="1" step="1" value="50">
+<label>備註（可選）</label><input id="rechargeNote" placeholder="例如：微信充值">
+<div class="row"><button id="btnRecharge" class="primary">讀取並充值</button><button id="btnForceRecharge" disabled>強制充值</button></div>
+<div id="rechargeStatus" class="status muted"></div></div>
+
+</div>
+<script>
+/* 管理员密码（仅强制扣款/强制充值使用，可修改） */
+const ADMIN_PASSWORD = "114514";
+/* 编解码工具 */
+const enc = new TextEncoder(), dec = new TextDecoder();
+/* 极简数据结构与帮助函数 */
+function uidShort(prefix="a"){
+  const a = crypto.getRandomValues(new Uint8Array(4));
+  return `${prefix}-${[...a].map(x=>x.toString(16).padStart(2,"0")).join("")}`;
+}
+function sanitizeMinimal(obj){
+  return {
+    v: 1,
+    a: String(obj?.a || ""),
+    b: Number.isFinite(obj?.b) ? Math.max(0, Math.floor(obj.b)) : 0,
+    n: Number.isFinite(obj?.n) ? Math.max(0, Math.floor(obj.n)) : 0
+  };
+}
+function parseMinimal(text){
+  try{
+    const obj = JSON.parse(text);
+    if (typeof obj !== "object" || obj === null) return null;
+    const clean = sanitizeMinimal(obj);
+    if (!clean.a) return null;
+    return clean;
+  }catch{ return null; }
+}
+/* Web NFC */
+function ensureNFC(){
+  if(!("NDEFReader" in window)) throw new Error("此浏览器不支持 Web NFC（请用 Android Chrome 并开启 NFC）");
+}
+async function nfcReadOnce(timeoutMs=30000){
+  if(window.AndroidNFC){ return new Promise((resolve,reject)=>{ window.__nfcResolve=resolve; setTimeout(()=>reject(new Error("讀取超時，請貼卡")),timeoutMs); }); }
+  ensureNFC();
+  const reader = new NDEFReader();
+  await reader.scan();
+  return new Promise((resolve, reject)=>{
+    const t = setTimeout(()=>reject(new Error("读取超时")), timeoutMs);
+    reader.addEventListener("readingerror",()=>{clearTimeout(t);reject(new Error("讀取失敗"));}); reader.onreadingerror = ()=>{ clearTimeout(t); reject(new Error("读取失败")); };
+    reader.onreading = (ev)=>{
+      clearTimeout(t);
+      try{
+        const { message } = ev;
+        for(const rec of message.records){
+          if(rec.recordType==="text" || rec.mediaType==="application/json"){
+            const text = rec.data ? dec.decode(rec.data) : "";
+            resolve(text);
+            return;
+          }
+        }
+        resolve("");
+      }catch(e){ reject(e); }
+    };
+  });
+}
+async function nfcWriteText(text){
+  if(window.AndroidNFC){ window.AndroidNFC.write(text); return new Promise((resolve,reject)=>{ window.__nfcResolve=resolve; setTimeout(()=>reject(new Error("寫入超時，請貼卡")),30000); }); }
+  ensureNFC();
+  if (new Blob([text]).size > 120) {
+    throw new Error("数据过大（超过 NTAG213 建议长度）");
+  }
+  const writer = new NDEFReader();
+  await writer.write({ records: [{ recordType: "text", data: text }] });
+}
+/* 本机账本：localStorage 键名与读写 */
+const LS_KEY = "nfc_merchant_ledger_v1"; // 全局账本
+let __ledgerCache = {};
+let __storageMode = "kv";
+async function fetchLedger(){
+  try{ const c = await (await fetch("/api/config")).json(); __storageMode = c.storage || "kv"; }catch{}
+  if(__storageMode === "ls"){
+    try{ __ledgerCache = JSON.parse(localStorage.getItem(LS_KEY) || "{}"); }catch{ __ledgerCache = {}; }
+  }else{
+    try{ const r = await fetch("/api/ledger"); __ledgerCache = await r.json(); }catch{ __ledgerCache = {}; }
+  }
+  return __ledgerCache;
+}
+function loadLedger(){ return __ledgerCache; }
+function saveLedger(ledger){
+  __ledgerCache = ledger;
+  if(__storageMode === "ls"){ localStorage.setItem(LS_KEY, JSON.stringify(ledger)); return; }
+  fetch("/api/ledger",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(ledger)});
+}
+function getAcct(ledger, a){
+  return ledger[a] || null;
+}
+function setAcct(ledger, a, state){
+  ledger[a] = { b: state.b|0, n: state.n|0, t: Date.now() };
+}
+function delAll(){
+  localStorage.removeItem(LS_KEY);
+}
+/* UI 绑定 */
+const $ = (id)=>document.getElementById(id);
+const S = {
+  read: $("readStatus"),
+  tagJson: $("tagJson"),
+  hint: $("ledgerHint"),
+  spend: $("spendStatus"),
+  recharge: $("rechargeStatus"),
+  btnForceSpend: $("btnForceSpend"),
+  btnForceRecharge: $("btnForceRecharge"),
+  ledgerStatus: $("ledgerStatus"),
+  ledgerView: $("ledgerView")
+};
+function refreshLedgerView(){
+  const ledger = loadLedger();
+  if(S.ledgerView) S.ledgerView.value = JSON.stringify(ledger, null, 2);
+}
+function showJSON(target, obj){ target.value = typeof obj === "string" ? obj : JSON.stringify(obj, null, 2); }
+async function requireAdminPassword(purpose){
+  const input = prompt(`${purpose}\n请输入管理员密码：`);
+  if (input === null) return false;
+  if (input !== ADMIN_PASSWORD) { alert("管理员密码错误"); return false; }
+  return true;
+}
+/* 复制/回放/伪造卡检测逻辑 - 核心修改：unknown状态归为异常 */
+function evaluateReplay(card, known){
+  // 返回 {status: "ok" | "suspicious" | "newer", message} 移除unknown，无记录直接归为suspicious
+  if (!known) {
+    return { status: "suspicious", message: "检测到未知账户，疑似破解/伪造卡。" };
+  }
+  if (card.n < known.n || card.b < known.b) {
+    return { status: "suspicious", message: `疑似复制/回放卡：卡(n=${card.n},b=${card.b}) < 本机(n=${known.n},b=${known.b})。` };
+  }
+  if (card.n === known.n && card.b === known.b) {
+    return { status: "ok", message: "与本机记录一致，为正常卡。" };
+  }
+  // 其余视为“卡更新更近”（可能他处充值/扣款）
+  return { status: "newer", message: `卡片较新：卡(n=${card.n},b=${card.b}) ≥ 本机(n=${known.n},b=${known.b})，已同步账本。` };
+}
+/* 事件 */
+window.addEventListener("load", async ()=>{
+  await fetchLedger();
+  refreshLedgerView();
+  // 读取标签：适配新的检测逻辑
+  $("btnRead").addEventListener("click", async ()=>{
+    S.read.textContent = "请贴近标签读取...";
+    S.read.className = "muted";
+    S.hint.textContent = "";
+    try{
+      const text = await nfcReadOnce();
+      if (!text) { S.read.textContent = "读取完成：无文本记录（可能是空卡）"; S.tagJson.value = ""; return; }
+      const card = parseMinimal(text);
+      if (!card) {
+        S.read.textContent = "读取完成：不是本系统的极简格式";
+        S.read.className = "err";
+        S.tagJson.value = text;
+        return;
+      }
+      const ledger = loadLedger();
+      const known = getAcct(ledger, card.a);
+      const evalRes = evaluateReplay(card, known);
+      S.read.textContent = `读取完成：账户=${card.a} 余额=${card.b} 序号=${card.n}`;
+      S.read.className = evalRes.status === "suspicious" ? "err" : (evalRes.status === "ok" ? "ok" : "muted");
+      S.hint.textContent = evalRes.message;
+      showJSON(S.tagJson, card);
+      // 无记录时也写入账本（仅标记，仍需强制操作）
+      if (!known) {
+        setAcct(ledger, card.a, card);
+        saveLedger(ledger);
+        refreshLedgerView();
+      }
+    }catch(e){
+      S.read.textContent = "读取失败：" + e.message;
+      S.read.className = "err";
+    }
+  });
+  // 发卡：初始化/重置（移除密码验证，免密）
+  $("btnInit").addEventListener("click", async ()=>{
+    try{
+      // 直接跳过密码验证，免密执行
+      const bal = Math.max(0, Math.floor(Number($("initBalance").value || 0)));
+      const acc = ($("initAccount").value || "").trim() || uidShort("a");
+      const data = sanitizeMinimal({ a: acc, b: bal, n: 0 });
+      const text = JSON.stringify(data);
+      if (!confirm(`将初始化标签：\n账户=${data.a}\n余额=${data.b}\n确认写入？`)) return;
+      await nfcWriteText(text);
+      const ledger = loadLedger();
+      setAcct(ledger, data.a, data);
+      saveLedger(ledger);
+      refreshLedgerView();
+      alert("写入完成，并已更新本机账本。");
+    }catch(e){
+      alert("初始化失败：" + e.message);
+    }
+  });
+  // 常规扣款（移除密码验证，免密）- 核心修改：suspicious直接触发强制
+  $("btnSpend").addEventListener("click", async ()=>{
+    S.spend.textContent = "请贴近要扣款的标签...";
+    S.spend.className = "muted";
+    S.btnForceSpend.disabled = true;
+    try{
+      // 直接跳过密码验证，免密执行
+      const text = await nfcReadOnce();
+      const card = parseMinimal(text);
+      if (!card) throw new Error("不是本系统的极简格式");
+      const ledger = loadLedger();
+      const known = getAcct(ledger, card.a);
+      const evalRes = evaluateReplay(card, known);
+      // 异常状态（含无记录/破解/复制）直接触发强制扣款
+      if (evalRes.status === "suspicious") {
+        S.spend.textContent = "检测到未知账户，疑似破解/伪造卡，可点强制扣款继续。";
+        S.spend.className = "err";
+        S.btnForceSpend.disabled = false;
+        window.__lastCard__ = card;
+        return;
+      }
+      const amount = Math.max(1, Math.floor(Number($("spendAmount").value || 0)));
+      if (card.b < amount) throw new Error("余额不足，无法扣款");
+      const note = ($("spendNote").value || "").trim();
+      const newCard = sanitizeMinimal(card);
+      newCard.b -= amount;
+      newCard.n += 1;
+      const out = JSON.stringify(newCard);
+      if (!confirm(`账户 ${card.a}\n本次扣款：${amount}\n扣后余额：${newCard.b}\n${note ? "备注：" + note + "\n" : ""}确认写入？`)) {
+        S.spend.textContent = "已取消";
+        return;
+      }
+      await nfcWriteText(out);
+      setAcct(ledger, newCard.a, newCard);
+      saveLedger(ledger);
+      refreshLedgerView();
+      S.spend.textContent = "扣款完成，已更新本机账本。";
+      S.spend.className = "ok";
+      showJSON(S.tagJson, newCard);
+      S.btnForceSpend.disabled = true;
+    }catch(e){
+      S.spend.textContent = "扣款失败：" + e.message;
+      S.spend.className = "err";
+    }
+  });
+  // 强制扣款（保留密码验证，原版无修改）
+  $("btnForceSpend").addEventListener("click", async ()=>{
+    const card = window.__lastCard__;
+    if (!card) { alert("无待处理的卡片数据，请先读取卡。"); return; }
+    try{
+      const ok = await requireAdminPassword("强制扣款风险自担，疑似破解/伪造卡，确认继续？");
+      if(!ok) return;
+      const amount = Math.max(1, Math.floor(Number($("spendAmount").value || 0)));
+      if (card.b < amount) { alert("余额不足，无法强制扣款"); return; }
+      const note = ($("spendNote").value || "").trim();
+      const newCard = sanitizeMinimal(card);
+      newCard.b -= amount;
+      newCard.n += 1;
+      const out = JSON.stringify(newCard);
+      if (!confirm(`【强制扣款】疑似破解/伪造卡\n账户 ${card.a}\n本次扣款：${amount}\n扣后余额：${newCard.b}\n${note ? "备注：" + note + "\n" : ""}确认写入？`)) return;
+      await nfcWriteText(out);
+      const ledger = loadLedger();
+      setAcct(ledger, newCard.a, newCard);
+      saveLedger(ledger);
+      refreshLedgerView();
+      alert("强制扣款完成，并已更新本机账本。");
+      S.btnForceSpend.disabled = true;
+      S.spend.textContent = "强制扣款完成";
+      S.spend.className = "ok";
+      showJSON(S.tagJson, newCard);
+      window.__lastCard__ = null;
+    }catch(e){
+      alert("强制扣款失败：" + e.message);
+    }
+  });
+  // 常规充值（移除密码验证，免密）- 核心修改：suspicious直接触发强制
+  $("btnRecharge").addEventListener("click", async ()=>{
+    S.recharge.textContent = "请贴近要充值的标签...";
+    S.recharge.className = "muted";
+    S.btnForceRecharge.disabled = true;
+    try{
+      // 直接跳过密码验证，免密执行
+      const text = await nfcReadOnce();
+      const card = parseMinimal(text);
+      if (!card) throw new Error("不是本系统的极简格式");
+      const ledger = loadLedger();
+      const known = getAcct(ledger, card.a);
+      const evalRes = evaluateReplay(card, known);
+      // 异常状态（含无记录/破解/复制）直接触发强制充值
+      if (evalRes.status === "suspicious") {
+        S.recharge.textContent = "检测到未知账户，疑似破解/伪造卡，可点强制充值继续。";
+        S.recharge.className = "err";
+        S.btnForceRecharge.disabled = false;
+        window.__lastCard__ = card;
+        return;
+      }
+      const amount = Math.max(1, Math.floor(Number($("rechargeAmount").value || 0)));
+      const note = ($("rechargeNote").value || "").trim();
+      const newCard = sanitizeMinimal(card);
+      newCard.b += amount;
+      newCard.n += 1;
+      const out = JSON.stringify(newCard);
+      if (!confirm(`账户 ${card.a}\n本次充值：${amount}\n充后余额：${newCard.b}\n${note ? "备注：" + note + "\n" : ""}确认写入？`)) {
+        S.recharge.textContent = "已取消";
+        return;
+      }
+      await nfcWriteText(out);
+      setAcct(ledger, newCard.a, newCard);
+      saveLedger(ledger);
+      refreshLedgerView();
+      S.recharge.textContent = "充值完成，已更新本机账本。";
+      S.recharge.className = "ok";
+      showJSON(S.tagJson, newCard);
+      S.btnForceRecharge.disabled = true;
+    }catch(e){
+      S.recharge.textContent = "充值失败：" + e.message;
+      S.recharge.className = "err";
+    }
+  });
+  // 强制充值（保留密码验证，原版无修改）
+  $("btnForceRecharge").addEventListener("click", async ()=>{
+    const card = window.__lastCard__;
+    if (!card) { alert("无待处理的卡片数据，请先读取卡。"); return; }
+    try{
+      const ok = await requireAdminPassword("强制充值风险自担，疑似破解/伪造卡，确认继续？");
+      if(!ok) return;
+      const amount = Math.max(1, Math.floor(Number($("rechargeAmount").value || 0)));
+      const note = ($("rechargeNote").value || "").trim();
+      const newCard = sanitizeMinimal(card);
+      newCard.b += amount;
+      newCard.n += 1;
+      const out = JSON.stringify(newCard);
+      if (!confirm(`【强制充值】疑似破解/伪造卡\n账户 ${card.a}\n本次充值：${amount}\n充后余额：${newCard.b}\n${note ? "备注：" + note + "\n" : ""}确认写入？`)) return;
+      await nfcWriteText(out);
+      const ledger = loadLedger();
+      setAcct(ledger, newCard.a, newCard);
+      saveLedger(ledger);
+      refreshLedgerView();
+      alert("强制充值完成，并已更新本机账本。");
+      S.btnForceRecharge.disabled = true;
+      S.recharge.textContent = "强制充值完成";
+      S.recharge.className = "ok";
+      showJSON(S.tagJson, newCard);
+      window.__lastCard__ = null;
+    }catch(e){
+      alert("强制充值失败：" + e.message);
+    }
+  });
+  // 账本工具：原版无修改
+  $("btnExport").addEventListener("click", ()=>{
+    try{
+      const ledger = loadLedger();
+      const blob = new Blob([JSON.stringify(ledger, null, 2)], {type:"application/json"});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = "ledger.json"; a.click();
+      URL.revokeObjectURL(url);
+      S.ledgerStatus.textContent = "已导出。";
+    }catch(e){
+      S.ledgerStatus.textContent = "导出失败：" + e.message;
+    }
+  });
+  $("btnImport").addEventListener("click", ()=>{
+    const inp = document.createElement("input");
+    inp.type = "file"; inp.accept = "application/json";
+    inp.onchange = ()=>{
+      const f = inp.files[0];
+      if (!f) return;
+      const r = new FileReader();
+      r.onload = ()=>{
+        try{
+          const obj = JSON.parse(String(r.result || "{}"));
+          if (!obj || typeof obj !== "object") throw new Error("格式不正确");
+          saveLedger(obj);
+          refreshLedgerView();
+          S.ledgerStatus.textContent = "已导入。";
+        }catch(e){ S.ledgerStatus.textContent = "导入失败：" + e.message; }
+      };
+      r.readAsText(f);
+    };
+    inp.click();
+  });
+  $("btnClear").addEventListener("click", ()=>{
+    if (!confirm("确认清空本机账本？此操作不可恢复。")) return;
+    delAll();
+    refreshLedgerView();
+    S.ledgerStatus.textContent = "已清空账本。";
+  });
+});
+</script>
+<script>
+window.__nfcResolve=null;
+window.__nfcRead=function(t){if(window.__nfcResolve){window.__nfcResolve(t);window.__nfcResolve=null;}};
+window.__nfcWritten=function(){if(window.__nfcResolve){window.__nfcResolve(true);window.__nfcResolve=null;}};
+</script>
+</body>
+</html>

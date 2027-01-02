@@ -1,0 +1,6 @@
+{
+  "server": "https://sepay.ericse.cyou",
+  "merchant": true,
+  "user": true,
+  "title": "sepay"
+}

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sepay 用戶版</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang HK","Noto Sans TC",sans-serif;background:linear-gradient(160deg,#071a14,#0e2a22 60%,#071a14);color:#ecfdf5;min-height:100vh}
+.wrap{max-width:560px;margin:0 auto;padding:24px 16px 40px}
+h1{font-size:1.6rem;margin:8px 0 4px}.sub{color:#8fc7b4;font-size:.9rem;margin-bottom:20px}
+.card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:20px;padding:18px;margin:14px 0}
+.balance{font-size:3rem;font-weight:800;text-align:center;margin:10px 0}
+.acct{text-align:center;color:#8fc7b4}
+button{width:100%;padding:16px;border:0;border-radius:14px;font-size:1.05rem;font-weight:700;cursor:pointer;background:linear-gradient(135deg,#10b981,#3b82f6);color:#fff;margin-top:14px}
+.status{margin-top:12px;text-align:center;color:#8fc7b4}.ok{color:#4ade80}.err{color:#f87171}
+.hist div{display:flex;justify-content:space-between;padding:10px 2px;border-bottom:1px solid rgba(255,255,255,.08)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>sepay 用戶版</h1>
+<div class="sub">拍卡睇餘額</div>
+<div class="card">
+<div class="acct" id="acct">未讀取</div>
+<div class="balance" id="bal">--</div>
+<button id="btnRead">拍卡讀取餘額</button>
+<div id="status" class="status">將卡貼近手機背面</div>
+</div>
+<div class="card"><h2 style="margin:0 0 6px;font-size:1.05rem">讀取記錄</h2><div class="hist" id="hist"></div></div>
+</div>
+<script>
+const dec=new TextDecoder();
+const $=id=>document.getElementById(id);
+function renderHist(){
+  const h=JSON.parse(localStorage.getItem("nfc_user_history_v1")||"[]");
+  $("hist").innerHTML=h.length?h.map(x=>`<div><span>${x.a}</span><span>${x.b}</span><span style="color:#8fc7b4">${x.t}</span></div>`).join(""):'<div><span style="color:#8fc7b4">暫無記錄</span></div>';
+}
+renderHist();
+$("btnRead").addEventListener("click",async()=>{
+  const s=$("status");
+  try{
+    if(!("NDEFReader" in window)) throw new Error("此瀏覽器不支援 Web NFC，請用 Android Chrome 並開啟 NFC");
+    s.textContent="請貼近標籤讀取...";s.className="status";
+    const reader=new NDEFReader();await reader.scan();
+    const text=await new Promise((resolve,reject)=>{
+      const t=setTimeout(()=>reject(new Error("讀取逾時")),30000);
+      reader.onreadingerror=()=>{clearTimeout(t);reject(new Error("讀取失敗"))};
+      reader.onreading=ev=>{clearTimeout(t);for(const rec of ev.message.records){if(rec.recordType==="text"||rec.mediaType==="application/json"){resolve(rec.data?dec.decode(rec.data):"");return}}resolve("")};
+    });
+    const card=JSON.parse(text);
+    if(!card||!card.a) throw new Error("不是本系統的卡");
+    $("acct").textContent="帳戶 "+card.a;
+    $("bal").textContent=card.b;
+    s.textContent="讀取完成";s.className="status ok";
+    const h=JSON.parse(localStorage.getItem("nfc_user_history_v1")||"[]");
+    h.unshift({a:card.a,b:card.b,t:new Date().toLocaleString("zh-HK")});
+    localStorage.setItem("nfc_user_history_v1",JSON.stringify(h.slice(0,20)));
+    renderHist();
+  }catch(e){s.textContent="讀取失敗："+e.message;s.className="status err"}
+});
+</script>
+<div class="card"><h2>卡號搜索</h2><label>卡片賬號</label><input id="searchAcct"><button onclick="searchBal()">確認</button><p id="searchOut"></p></div>
+<script>
+async function searchBal(){const a=document.getElementById('searchAcct').value.trim();
+try{const r=await fetch('/api/ledger');const j=await r.json();
+document.getElementById('searchOut').textContent=j[a]?('餘額：'+j[a].b):'搵唔到呢個賬號';}
+catch(e){document.getElementById('searchOut').textContent='本地版唔支援，請用雲端版';}}
+</script>
+<script>
+window.__nfcResolve=null;
+window.__nfcRead=function(t){if(window.__nfcResolve){window.__nfcResolve(t);window.__nfcResolve=null;}};
+window.__nfcWritten=function(){if(window.__nfcResolve){window.__nfcResolve(true);window.__nfcResolve=null;}};
+</script>
+</body>
+</html>

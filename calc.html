@@ -1,0 +1,17 @@
+<!DOCTYPE html><html lang="zh-HK"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>sepay 密鑰計算器</title>
+<style>body{font-family:system-ui;background:#0b1020;color:#fff;margin:0;padding:24px} .card{max-width:520px;margin:auto;background:rgba(255,255,255,.08);border-radius:20px;padding:24px} input{width:100%;box-sizing:border-box;padding:14px;margin:8px 0 16px;border-radius:12px;border:0;font-size:16px} button{width:100%;padding:16px;border:0;border-radius:14px;background:#ff7a45;color:#fff;font-size:18px} .out{word-break:break-all;background:rgba(0,0,0,.35);padding:14px;border-radius:12px;margin-top:16px} label{opacity:.85}</style></head>
+<body><div class="card"><h1>sepay 密鑰計算器</h1>
+<label>帳號 a</label><input id="a" placeholder="例如 A001">
+<label>餘額 b</label><input id="b" type="number" placeholder="例如 100">
+<label>序號 n</label><input id="n" type="number" placeholder="例如 1">
+<label>密鑰 SECRET</label><input id="s" type="password" placeholder="商戶密鑰">
+<button onclick="gen()">隨機生成密鑰</button><button onclick="calc()">計算簽名</button>
+<div class="out" id="out">簽名會顯示喺呢度</div>
+<p style="opacity:.7">簽名 = SHA-256(帳號|餘額|序號|密鑰) 頭 16 位，寫入卡 JSON 嘅 k 欄位，NTAG213 容量夠用。</p></div>
+<script>
+function gen(){const a=new Uint8Array(24);crypto.getRandomValues(a);const k=[...a].map(x=>x.toString(16).padStart(2,'0')).join('');document.getElementById('s').value=k;document.getElementById('out').textContent='新密鑰：'+k;}
+async function calc(){const a=document.getElementById('a').value,b=document.getElementById('b').value,n=document.getElementById('n').value,s=document.getElementById('s').value;
+const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(a+'|'+b+'|'+n+'|'+s));
+const hex=[...new Uint8Array(buf)].map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,16);
+document.getElementById('out').textContent=JSON.stringify({v:1,a:a,b:Number(b),n:Number(n),k:hex});}
+</script></body></html>
