@@ -103,6 +103,13 @@ public class MainActivity extends Activity implements NfcAdapter.ReaderCallback 
             }
 
             @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                if (failingUrl != null && failingUrl.startsWith("https://")) {
+                    view.postDelayed(() -> view.loadUrl(failingUrl), 2000);
+                }
+            }
+
+            @Override
             public void onPageFinished(WebView view, String pageUrl) {
                 view.evaluateJavascript(POLYFILL, null);
             }
@@ -144,6 +151,7 @@ public class MainActivity extends Activity implements NfcAdapter.ReaderCallback 
             }
         });
         setContentView(web);
+        web.clearCache(true);
         web.loadUrl(url);
 
         adapter = NfcAdapter.getDefaultAdapter(this);
@@ -180,12 +188,12 @@ public class MainActivity extends Activity implements NfcAdapter.ReaderCallback 
                 String text = pendingWriteText;
                 pendingWriteText = null;
                 writeTag(tag, text);
-                runOnUiThread(() -> web.evaluateJavascript("window.__nfcWriteDone&&window.__nfcWriteDone()", null));
+                runOnUiThread(() -> web.evaluateJavascript("window.__nfcWriteDone&&window.__nfcWriteDone();window.__nfcResolve&&window.__nfcResolve()", null));
             } else {
                 String text = readTag(tag);
                 String quoted = JSONObject.quote(text == null ? "" : text);
                 runOnUiThread(() -> web.evaluateJavascript(
-                        "window.__nfcTagRead&&window.__nfcTagRead(" + quoted + ")", null));
+                        "window.__nfcTagRead&&window.__nfcTagRead(" + quoted + ");window.__nfcResolve&&window.__nfcResolve(" + quoted + ")", null));
             }
         } catch (Exception e) {
             String quoted = JSONObject.quote("NFC 失敗：" + e.getMessage());
